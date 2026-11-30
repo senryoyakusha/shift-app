@@ -129,23 +129,18 @@
       });
     }
 
-    var match = label.match(/(\d{2})(\d{2})$/);
-    if (!match) return null;
-    var startHour = Number(match[1]);
-    var endHour = Number(match[2]);
-    if (!Number.isInteger(startHour) || !Number.isInteger(endHour) || startHour < 0 || endHour > 24 || endHour < startHour) {
-      return null;
-    }
+    var span = window.ShiftTime.parseStamp(label, row.store);
+    if (!span || span.hours < 0) return null;
 
     var workHours = Number(row.work_hours);
-    if (!Number.isFinite(workHours) || workHours < 0) workHours = endHour - startHour;
+    if (!Number.isFinite(workHours) || workHours < 0) workHours = span.hours;
 
     return Object.assign(base, {
       operationKind: "upsert",
       storeKey: String(row.store || ""),
       shiftType: "work",
-      startTime: String(startHour).padStart(2, "0") + ":00",
-      endTime: String(endHour).padStart(2, "0") + ":00",
+      startTime: span.start.text,
+      endTime: span.end.text,
       workHours: workHours
     });
   }

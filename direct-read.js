@@ -52,10 +52,8 @@
     if (shiftType !== "work") return "";
 
     var storeName = String(shift.storeName || "");
-    var start = String(shift.startTime || "").slice(0, 2);
-    var end = String(shift.endTime || "").slice(0, 2);
-    if (!storeName || !/^\d{2}$/.test(start) || !/^\d{2}$/.test(end)) return "";
-    return storeName + start + end;
+    var code = window.ShiftTime.codeForTimes(shift.startTime, shift.endTime);
+    return storeName && code ? storeName + code : "";
   }
 
   function canonicalShiftColor(shift) {
@@ -130,6 +128,10 @@
     var currentLineUserId = payload.staff && payload.staff.lineUserId
       ? String(payload.staff.lineUserId)
       : "";
+    var currentUser = users.find(user => user.id === currentLineUserId);
+    if (currentUser && typeof payload.staff.isRegularEmployee === "boolean") {
+      currentUser.is_regular_employee = payload.staff.isRegularEmployee;
+    }
     rememberVersions(payload.shifts || [], currentLineUserId);
 
     return { shifts: shifts, users: users };
