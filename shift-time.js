@@ -49,7 +49,7 @@
       return code.length === 8 ? code.slice(0, 4) + "<br>" + code.slice(4) : code;
     },
     promptCustom() {
-      const input = prompt("開始と終了を入力してください（30分刻み）\n例：1021 または 10302130");
+      const input = prompt("開始と終了を入力してください（30分刻み）\n10:00〜21:00なら「1021」\n10:30〜21:30なら「10302130」");
       if (!input) return null;
       const shift = parseCustom(input.trim());
       if (!shift) alert("開始・終了を30分刻みで正しく入力してください（例：10302130）。");
