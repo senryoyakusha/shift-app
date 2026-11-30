@@ -246,6 +246,21 @@
       group.style.display = allowed.has(group.dataset.store) ? "block" : "none";
     });
 
+    var assistantGroup = document.getElementById("palette-group-assistant");
+    assistantGroup.hidden = !currentUserIsAssistant();
+    if (!assistantGroup.hidden && !assistantGroup.querySelector("button")) {
+      var grid = assistantGroup.querySelector(".assistant-stamp-grid");
+      window.ShiftAssistant.stamps.forEach(function (stamp) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "stamp";
+        button.style.background = stamp.color;
+        button.textContent = stamp.label;
+        button.onclick = function () { applyShift(stamp.label, stamp.color, "common"); };
+        grid.appendChild(button);
+      });
+    }
+
     document.getElementById("paletteOverlay").style.display = "block";
     document.body.classList.add("palette-open");
     setTimeout(function () {
