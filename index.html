@@ -423,16 +423,10 @@
             });
     }
 
-    function calcShiftData(label) {
+    function calcShiftData(label, store) {
         const assistantStamp = window.ShiftAssistant.byLabel(label);
         if (assistantStamp) return assistantStamp.hours;
-        let match = label.match(/(\d{2})(\d{2})/);
-        if (match) {
-            let start = parseInt(match[1], 10);
-            let end = parseInt(match[2], 10);
-            return end - start;
-        }
-        return 0;
+        return window.ShiftTime.parseStamp(label, store)?.hours ?? 0;
     }
 
     function currentUserIsAssistant() {
@@ -445,7 +439,8 @@
         const myShifts = globalShiftData.filter(item => item.user_id === CURRENT_USER_ID);
         const monthlyTotals = {};
         const assistant = currentUserIsAssistant();
-        document.querySelectorAll('[data-required-hours]').forEach(badge => { badge.hidden = !assistant; });
+        const regularEmployee = globalUsersData.some(user => user.id === CURRENT_USER_ID && user.is_regular_employee === true);
+        document.querySelectorAll('[data-required-hours]').forEach(badge => { badge.hidden = !regularEmployee; });
         document.querySelectorAll('[data-personal-month]').forEach(badge => { badge.innerText = '合計: 0時間'; });
         document.querySelectorAll('[data-personal-days]').forEach(badge => {
             badge.hidden = !assistant;
@@ -454,8 +449,8 @@
         myShifts.forEach(shift => {
             const targetDiv = document.querySelector(`.day[data-date="${shift.date}"] .shift-area`);
             if (targetDiv) {
-                let displayLabel = shift.shift_label;
-                displayLabel = displayLabel.replace(/^(annee|yoki\.|aulne)(\d{4})$/, "$1<br>$2");
+                const span = shift.store === 'common' ? null : window.ShiftTime.parseStamp(shift.shift_label, shift.store);
+                const displayLabel = span ? shift.store + '<br>' + window.ShiftTime.displayCode(span.code) : shift.shift_label;
                 targetDiv.innerHTML = `<span class="shift-badge" style="background:${shift.color}">${displayLabel}</span>`;
             }
             const monthKey = shift.date.substring(0, 7);
@@ -512,7 +507,7 @@
         let totalBadgeHtml = "";
         const isSpecialUser = currentUserObj.is_boss || currentUserObj.is_core;
         if (isSpecialUser) {
-            totalBadgeHtml = `<span class="month-total" id="shared-total-${year}-${month}">店舗合計（アシスタント除く）: 0時間</span>`;
+            totalBadgeHtml = `<span class="month-total" id="shared-total-${year}-${month}">店舗合計: 0時間</span>`;
         }
         
         title.innerHTML = `<span class="month-title">${year} / ${month}</span>${totalBadgeHtml}`;
@@ -534,24 +529,29 @@
             const y = dateObj.getFullYear(); const m = ('0' + (dateObj.getMonth() + 1)).slice(-2); const da = ('0' + dateObj.getDate()).slice(-2);
             const isoDate = `${y}-${m}-${da}`;
             const tr = document.createElement('tr');
-            let rowHtml = ""; let hourlyCounts = new Array(24).fill(0);
+            let rowHtml = "";
+            const occupancyChanges = new Int16Array(1441);
             
             targetUsers.forEach(u => {
                 const shift = globalShiftData.find(item => item.user_id === u.id && item.date === isoDate && (item.store === currentStore || item.store === 'common'));
                 let cellHtml = "<td></td>";
                 if (shift) {
-                    cellHtml = `<td><span class="shift-badge" style="background:${shift.color}; max-width: 45px; margin:0 auto; font-size:0.6rem;">${shift.store === 'common' ? shift.shift_label : shift.shift_label.replace(currentStore, '')}</span></td>`;
-                    if (shift.store !== 'common' && !u.is_assistant) {
-                        let match = shift.shift_label.match(/(\d{2})(\d{2})/);
-                        if (match) {
-                            let start = parseInt(match[1], 10); let end = parseInt(match[2], 10);
-                            for (let h = start; h < end; h++) if (h >= 0 && h < 24) hourlyCounts[h]++;
-                        }
+                    const span = shift.store === 'common' ? null : window.ShiftTime.parseStamp(shift.shift_label, shift.store);
+                    const displayLabel = span ? window.ShiftTime.displayCode(span.code) : shift.shift_label;
+                    cellHtml = `<td><span class="shift-badge" style="background:${shift.color}; max-width: 45px; margin:0 auto; font-size:0.6rem;">${displayLabel}</span></td>`;
+                    if (span && !u.is_assistant && span.hours > 0) {
+                        occupancyChanges[span.start.minutes]++;
+                        occupancyChanges[span.end.minutes]--;
                     }
                 }
                 rowHtml += cellHtml;
             });
-            let maxCount = Math.max(...hourlyCounts);
+            let maxCount = 0;
+            let occupied = 0;
+            for (const change of occupancyChanges) {
+                occupied += change;
+                maxCount = Math.max(maxCount, occupied);
+            }
             let rowClass = "";
 
             const seatCount = typeof window.shiftSeatCountForStore === 'function'
@@ -610,7 +610,7 @@
         
         if (isSpecialUser) {
             const totalSpan = title.querySelector(`#shared-total-${year}-${month}`);
-            if (totalSpan) totalSpan.innerText = `店舗合計（アシスタント除く）: ${grandTotalHrs}時間`;
+            if (totalSpan) totalSpan.innerText = `店舗合計: ${grandTotalHrs}時間`;
         }
 
         trTotal.innerHTML = totalHtml; tbody.appendChild(trTotal);
@@ -707,7 +707,7 @@
         if (window.ShiftAssistant.byLabel(label) && !currentUserIsAssistant()) return;
         globalShiftData = globalShiftData.filter(item => !(item.user_id === CURRENT_USER_ID && item.date === activeDateString));
         if (label) {
-            let h = calcShiftData(label);
+            let h = calcShiftData(label, store);
             let s = 1;
             if (label.includes('休') || label.includes('作業日')) s = 0;
             else if (h > 0 && h <= 5) s = 0.5;
@@ -727,19 +727,10 @@
     }
 
     function createCustomStamp(targetStore) {
-      let label = prompt("出勤と退勤時間を4桁の数字で入力してください\n（例：1117）"); // [cite: 173]
-
-      if (!label) return; // [cite: 173]
-
-      if (label.length === 3) label = '0' + label; // [cite: 174]
-
-      const match = label.match(/^(\d{2})(\d{2})$/); // [cite: 174]
-
-      if (!match) { alert("4桁の数字で入力してください（例：1117）"); return; } // [cite: 174]
-
-      const h = parseInt(match[2], 10) - parseInt(match[1], 10); // [cite: 175]
-
-      if (h <= 0) { alert("正しい時間を入力してください"); return; } // [cite: 175]
+      const shift = window.ShiftTime.promptCustom();
+      if (!shift) return;
+      const label = shift.code;
+      const h = shift.hours;
 
       // ↓ currentStore ではなく targetStore を使って判定するように修正
       let colorVar = (h >= 5.5) ? (targetStore === 'annee' ? 'var(--annee-g1)' : 'var(--yoki-g1)') : (targetStore === 'annee' ? 'var(--annee-g2)' : 'var(--yoki-g2)');
@@ -749,7 +740,7 @@
       const finalLabel = storePrefix + label;
       
       // ↓ ここも targetStore を使用
-      const stampData = { label: finalLabel, color: colorVar, store: targetStore, text: `${storePrefix}<br>${label}` };
+      const stampData = { label: finalLabel, color: colorVar, store: targetStore, text: `${storePrefix}<br>${window.ShiftTime.displayCode(label)}` };
 
       if (!myCustomStamps.some(s => s.label === finalLabel)) {
         myCustomStamps.push(stampData); // [cite: 178]
@@ -775,7 +766,8 @@
 
 </script>
 <script src="./assistant-shifts.js?v=2026-11-30.1"></script>
-<script src="./direct-sync.js?v=2026-11-30.1"></script>
+<script src="./shift-time.js?v=2026-11-30.2"></script>
+<script src="./direct-sync.js?v=2026-11-30.2"></script>
 <script src="./personal-calendar-settings.js?v=2026-10-16.1"></script>
 </body>
 </html>

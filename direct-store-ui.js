@@ -213,8 +213,8 @@
       (Array.isArray(myCustomStamps) ? myCustomStamps : [])
         .filter(function (stamp) { return stamp && stamp.store === store; })
         .forEach(function (stamp) {
-          var match = String(stamp.label || "").match(/(\d{2})(\d{2})$/);
-          var hours = match ? parseInt(match[2], 10) - parseInt(match[1], 10) : 0;
+          var parsed = window.ShiftTime.parseStamp(stamp.label, store);
+          var hours = parsed?.hours ?? 0;
           var normalizedColor = hours > 0 ? storeColor(store, hours >= 5.5) : (stamp.color || storeColor(store, true));
           if (stamp.color !== normalizedColor) {
             stamp.color = normalizedColor;
@@ -224,7 +224,7 @@
           button.type = "button";
           button.className = "stamp my-stamp";
           button.style.background = normalizedColor;
-          button.innerHTML = stamp.text;
+          button.innerHTML = parsed ? store + "<br>" + window.ShiftTime.displayCode(parsed.code) : stamp.text;
           button.onclick = function () { applyShift(stamp.label, normalizedColor, stamp.store); };
           if (addButton) grid.insertBefore(button, addButton);
           else grid.appendChild(button);
@@ -275,21 +275,16 @@
   };
 
   window.createCustomStamp = function (targetStore) {
-    var label = prompt("出勤と退勤時間を4桁の数字で入力してください\n（例：1117）");
-    if (!label) return;
-    if (label.length === 3) label = "0" + label;
-    var match = label.match(/^(\d{2})(\d{2})$/);
-    if (!match) { alert("4桁の数字で入力してください（例：1117）"); return; }
-    var hours = parseInt(match[2], 10) - parseInt(match[1], 10);
-    if (hours <= 0) { alert("正しい時間を入力してください"); return; }
+    var shift = window.ShiftTime.promptCustom();
+    if (!shift) return;
 
-    var color = storeColor(targetStore, hours >= 5.5);
-    var finalLabel = targetStore + label;
+    var color = storeColor(targetStore, shift.hours >= 5.5);
+    var finalLabel = targetStore + shift.code;
     var stampData = {
       label: finalLabel,
       color: color,
       store: targetStore,
-      text: targetStore + "<br>" + label
+      text: targetStore + "<br>" + window.ShiftTime.displayCode(shift.code)
     };
     if (!myCustomStamps.some(function (stamp) { return stamp.label === finalLabel && stamp.store === targetStore; })) {
       myCustomStamps.push(stampData);

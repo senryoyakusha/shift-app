@@ -252,26 +252,16 @@
       });
     }
 
-    var match = String(label).match(/(\d{2})(\d{2})$/);
-    if (!match) return null;
-    var startHour = Number(match[1]);
-    var endHour = Number(match[2]);
-    if (
-      !Number.isInteger(startHour)
-      || !Number.isInteger(endHour)
-      || startHour < 0
-      || endHour > 24
-      || endHour < startHour
-    ) return null;
-
-    var workHours = endHour - startHour;
+    var span = window.ShiftTime.parseStamp(label, store);
+    if (!span || span.hours < 0) return null;
+    var workHours = span.hours;
     if (Number.isFinite(Number(exactWorkHours)) && Number(exactWorkHours) >= 0) {
       workHours = Number(exactWorkHours);
     } else {
       try {
         var calc = safeGlobal("calcShiftData");
         if (typeof calc === "function") {
-          var calculated = Number(calc(label));
+          var calculated = Number(calc(label, store));
           if (Number.isFinite(calculated) && calculated >= 0) workHours = calculated;
         }
       } catch (_) {}
@@ -281,8 +271,8 @@
       operationKind: "upsert",
       storeKey: store,
       shiftType: "work",
-      startTime: String(startHour).padStart(2, "0") + ":00",
-      endTime: String(endHour).padStart(2, "0") + ":00",
+      startTime: span.start.text,
+      endTime: span.end.text,
       workHours: workHours
     });
   }
