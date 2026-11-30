@@ -43,6 +43,8 @@
 
   function canonicalShiftLabel(shift) {
     var shiftType = String(shift && shift.shiftType || "");
+    var assistantStamp = window.ShiftAssistant?.byType(shiftType);
+    if (assistantStamp) return assistantStamp.label;
     if (shiftType === "off") return "休み";
     if (shiftType === "requested_off") return "希望休";
     if (shiftType === "adjustment_off") return "調整休み";
@@ -59,6 +61,8 @@
   function canonicalShiftColor(shift) {
     if (!shift) return "var(--common-color)";
     var shiftType = String(shift.shiftType || "");
+    var assistantStamp = window.ShiftAssistant?.byType(shiftType);
+    if (assistantStamp) return assistantStamp.color;
     if (shiftType === "off") return "#ff5e99";
     if (shiftType === "requested_off") return "#e63946";
     if (shiftType === "adjustment_off") return "#9381ff";
@@ -79,7 +83,8 @@
     if (!label || !lineUserId) return null;
 
     var store = shift.shiftType === "work" ? String(shift.storeName || "") : "common";
-    var workHours = Number(shift.workHours || 0);
+    var assistantStamp = window.ShiftAssistant?.byType(shift.shiftType);
+    var workHours = assistantStamp?.hours ?? Number(shift.workHours || 0);
     return {
       user_id: lineUserId,
       user_name: String(shift.staffName || ""),
@@ -88,7 +93,7 @@
       color: canonicalShiftColor(shift),
       store: store,
       work_hours: workHours,
-      attendance_score: shift.shiftType === "work"
+      attendance_score: assistantStamp ? 1 : shift.shiftType === "work"
         ? (workHours >= 5.5 ? 1 : workHours > 0 ? 0.5 : 0)
         : 0
     };
@@ -102,6 +107,8 @@
       name: String(user.name || ""),
       stores: Array.isArray(user.stores) ? user.stores.map(String) : [],
       storeMemberships: Array.isArray(user.storeMemberships) ? user.storeMemberships : [],
+      ...(user.isAssistant === true ? { is_assistant: true } : {}),
+      ...(Number.isInteger(user.sharedOrder) ? { shared_order: user.sharedOrder } : {}),
       is_boss: user.isBoss === true,
       is_core: user.isCore === true
     };

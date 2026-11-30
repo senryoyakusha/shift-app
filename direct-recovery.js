@@ -100,6 +100,18 @@
     if (!row || !row.shift_label) return Object.assign(base, { operationKind: "cancel" });
 
     var label = String(row.shift_label);
+    var assistantStamp = window.ShiftAssistant?.byLabel(label);
+    if (assistantStamp) {
+      return Object.assign(base, {
+        operationKind: "upsert",
+        storeKey: "common",
+        shiftType: assistantStamp.type,
+        startTime: null,
+        endTime: null,
+        workHours: assistantStamp.hours
+      });
+    }
+
     var commonTypes = {
       "休み": "off",
       "希望休": "requested_off",

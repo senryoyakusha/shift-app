@@ -223,6 +223,18 @@
       return Object.assign(base, { operationKind: "cancel" });
     }
 
+    var assistantStamp = window.ShiftAssistant?.byLabel(label);
+    if (assistantStamp) {
+      return Object.assign(base, {
+        operationKind: "upsert",
+        storeKey: "common",
+        shiftType: assistantStamp.type,
+        startTime: null,
+        endTime: null,
+        workHours: assistantStamp.hours
+      });
+    }
+
     var commonTypes = {
       "休み": "off",
       "希望休": "requested_off",
