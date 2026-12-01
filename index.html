@@ -50,9 +50,17 @@
         }
         .month-title { font-weight: bold; color: #666; font-size: 1.1rem; }
         .month-total { font-size: 0.85rem; color: var(--main-red); font-weight: bold; background: #ffeeee; padding: 4px 10px; border-radius: 12px; }
-        .personal-month-totals { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:4px; }
-        .personal-month-totals span { white-space:nowrap; }
+        .calendar-section .month-header { width: 100%; gap: 6px; }
+        .calendar-section .month-title { white-space: nowrap; }
+        .personal-month-totals { display: flex; align-items: center; gap: 4px; }
+        .personal-month-totals .month-total { white-space: nowrap; }
         .month-required { color:#334155; background:#eef2f7; }
+        @media (max-width: 480px) {
+            .calendar-section .month-header { min-height: 41px; height: auto; padding: 4px 8px; }
+            .calendar-section .month-title { font-size: 0.9rem; }
+            .personal-month-totals .month-total { font-size: 0.75rem; padding: 4px 6px; text-align: center; line-height: 1.25; }
+            .personal-month-totals .month-total-label { display: block; }
+        }
         .assistant-stamp-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:4px; }
 
         .shared-table th { 
@@ -441,7 +449,7 @@
         const assistant = currentUserIsAssistant();
         const regularEmployee = globalUsersData.some(user => user.id === CURRENT_USER_ID && user.is_regular_employee === true);
         document.querySelectorAll('[data-required-hours]').forEach(badge => { badge.hidden = !regularEmployee; });
-        document.querySelectorAll('[data-personal-month]').forEach(badge => { badge.innerText = '合計: 0時間'; });
+        document.querySelectorAll('[data-personal-month]').forEach(value => { value.innerText = '0時間'; });
         document.querySelectorAll('[data-personal-days]').forEach(badge => {
             badge.hidden = !assistant;
             badge.innerText = '0日';
@@ -462,7 +470,7 @@
         for (const [key, total] of Object.entries(monthlyTotals)) {
             const totalSpan = document.getElementById(`total-${key}`);
             const daysSpan = document.getElementById(`days-${key}`);
-            if (totalSpan) totalSpan.innerText = `合計: ${total.hours}時間`;
+            if (totalSpan) totalSpan.innerText = `${total.hours}時間`;
             if (daysSpan) daysSpan.innerText = `${total.days}日`;
         }
     }
@@ -638,7 +646,14 @@
         const monthKey = `${year}-${('0' + month).slice(-2)}`;
         const title = document.createElement('div'); title.className = 'month-header';
         const requiredHours = window.ShiftAssistant.requiredHours(new Date(year, month, 0).getDate());
-        title.innerHTML = `<span class="month-title">${year} / ${month}</span><div class="personal-month-totals"><span class="month-total month-required" data-required-hours hidden>必要勤務時間: ${requiredHours}時間</span><span class="month-total" id="total-${monthKey}" data-personal-month>合計: 0時間</span><span class="month-total" id="days-${monthKey}" data-personal-days hidden>0日</span></div>`;
+        title.innerHTML = `
+            <span class="month-title">${year} / ${month}</span>
+            <div class="personal-month-totals">
+                <span class="month-total month-required" data-required-hours hidden><span class="month-total-label">必要勤務時間</span> <span>${requiredHours}時間</span></span>
+                <span class="month-total"><span class="month-total-label">合計</span> <span id="total-${monthKey}" data-personal-month>0時間</span></span>
+                <span class="month-total" id="days-${monthKey}" data-personal-days hidden>0日</span>
+            </div>
+        `;
         section.appendChild(title);
         const grid = document.createElement('div'); grid.className = 'grid';
         const weekChars = ["日","月","火","水","木","金","土"];
