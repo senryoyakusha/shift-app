@@ -60,20 +60,50 @@
     return "var(--common-color)";
   }
 
-  function seatCountForStore(storeName) {
+  function capacityForStore(storeName) {
     var target = String(storeName || "").trim();
-    if (!target) return null;
+    var storeIds = new Set();
+    var seatCount = null;
     var users = Array.isArray(globalUsersData) ? globalUsersData : [];
     for (var i = 0; i < users.length; i++) {
       var memberships = membershipRows(users[i]);
       for (var j = 0; j < memberships.length; j++) {
         var membership = memberships[j];
         if (String(membership.storeName || "").trim() !== target) continue;
+        if (membership.storeId) storeIds.add(String(membership.storeId));
         var seats = Number(membership.seatCount);
-        if (Number.isFinite(seats) && seats > 0) return seats;
+        if (seatCount === null && Number.isFinite(seats) && seats > 0) seatCount = seats;
       }
     }
-    return null;
+    var storeId = storeIds.size === 1 ? [...storeIds][0] : null;
+    return { seatCount: seatCount, reservedStaffByDate: salonWorkReservations(storeId, users) };
+  }
+
+  function salonWorkReservations(storeId, users) {
+    var byDate = new Map();
+    if (!storeId) return byDate;
+    var usersById = new Map(users.map(user => [user.id, user]));
+    for (var shift of globalShiftData) {
+      if (shift.store !== "common" || window.ShiftAssistant.byLabel(shift.shift_label)?.type !== "assistant_salon_work") continue;
+      var user = usersById.get(shift.user_id);
+      if (!user || salonWorkStoreId(user, shift.date) !== storeId) continue;
+      if (!byDate.has(shift.date)) byDate.set(shift.date, new Set());
+      byDate.get(shift.date).add(user.staff_id || user.id);
+    }
+    return byDate;
+  }
+
+  function salonWorkStoreId(user, date) {
+    var savedStores = user.salon_work_stores;
+    // Old caches don't identify which common stamps came from canonical READ.
+    if (!savedStores) return null;
+    if (Object.prototype.hasOwnProperty.call(savedStores, date)) return savedStores[date];
+    if (user.id !== CURRENT_USER_ID || !user.is_assistant) return null;
+
+    var effectiveStoreIds = new Set(membershipRows(user)
+      .filter(membership => membershipEffectiveOn(membership, date))
+      .map(membership => membership.storeId ? String(membership.storeId) : null));
+    return effectiveStoreIds.size === 1 ? [...effectiveStoreIds][0] : null;
   }
 
   function safeStoreId(store) {
@@ -294,7 +324,7 @@
     closePalette();
   };
 
-  window.shiftSeatCountForStore = seatCountForStore;
+  window.shiftCapacityForStore = capacityForStore;
 
   try {
     if (Array.isArray(globalUsersData) && globalUsersData.length) applyPermissions();

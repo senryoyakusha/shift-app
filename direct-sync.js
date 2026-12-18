@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BOOTSTRAP_VERSION = "2026-11-30.2";
+  var BOOTSTRAP_VERSION = "2026-12-18.1";
   var scripts = [
     "./direct-sync-core.js?v=" + encodeURIComponent(BOOTSTRAP_VERSION),
     "./direct-recovery.js?v=" + encodeURIComponent(BOOTSTRAP_VERSION),

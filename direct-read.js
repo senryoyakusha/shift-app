@@ -2,7 +2,7 @@
   "use strict";
 
   var FULL_READ_URL = "https://os.senryoyakusha.com/api/shifts/line/read-full";
-  var READ_VERSION = "2026-09-24.1";
+  var READ_VERSION = "2026-12-18.1";
 
   function recordDebug(eventName, detail) {
     try {
@@ -102,6 +102,7 @@
     if (!lineUserId) return null;
     return {
       id: lineUserId,
+      ...(user.staffId ? { staff_id: String(user.staffId) } : {}),
       name: String(user.name || ""),
       stores: Array.isArray(user.stores) ? user.stores.map(String) : [],
       storeMemberships: Array.isArray(user.storeMemberships) ? user.storeMemberships : [],
@@ -120,11 +121,31 @@
     var users = (Array.isArray(payload.users) ? payload.users : [])
       .map(userToLegacyShape)
       .filter(Boolean);
-    var shifts = (Array.isArray(payload.shifts) ? payload.shifts : [])
+    var canonicalShifts = Array.isArray(payload.shifts) ? payload.shifts : [];
+    var shifts = canonicalShifts
       .map(canonicalToLegacyShape)
       .filter(Boolean);
 
     if (!users.length) throw new Error("Shift canonical read returned no users");
+    // Keep seat attribution in the shared roster cache. The shift cache is also
+    // used to compare stamps when deciding whether an operation must be queued.
+    var usersByLineId = new Map(users.map(user => [user.id, user]));
+    var salonWorkStoresByStaff = new Map();
+    for (var user of users) {
+      var staffKey = user.staff_id || user.id;
+      if (!salonWorkStoresByStaff.has(staffKey)) {
+        salonWorkStoresByStaff.set(staffKey, Object.create(null));
+      }
+      user.salon_work_stores = salonWorkStoresByStaff.get(staffKey);
+    }
+    for (var shift of canonicalShifts) {
+      if (shift?.shiftType !== "assistant_salon_work" || !shift.date) continue;
+      var stores = usersByLineId.get(shift.lineUserId)?.salon_work_stores;
+      if (!stores) continue;
+      var storeId = String(shift.storeId || "").trim() || null;
+      var priorStore = stores[shift.date];
+      stores[shift.date] = priorStore === undefined || priorStore === storeId ? storeId : null;
+    }
     var currentLineUserId = payload.staff && payload.staff.lineUserId
       ? String(payload.staff.lineUserId)
       : "";
@@ -132,7 +153,7 @@
     if (currentUser && typeof payload.staff.isRegularEmployee === "boolean") {
       currentUser.is_regular_employee = payload.staff.isRegularEmployee;
     }
-    rememberVersions(payload.shifts || [], currentLineUserId);
+    rememberVersions(canonicalShifts, currentLineUserId);
 
     return { shifts: shifts, users: users };
   }

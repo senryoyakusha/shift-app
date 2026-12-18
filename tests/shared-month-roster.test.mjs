@@ -25,6 +25,6 @@ test('shared roster includes an onboarding Staff only from the month containing 
 test('shared screen uses the month-specific roster and does not depend on Shift entries',()=>{
   const render=html.slice(end,html.indexOf('    function createSharedTable(',end));
   assert.match(render,/sharedUsersForMonth\(globalUsersData, currentStore, d\.getFullYear\(\), d\.getMonth\(\) \+ 1\)/);
-  assert.match(render,/createSharedTable\(d\.getFullYear\(\), d\.getMonth\(\) \+ 1, targetUsers, container\)/);
+  assert.match(render,/createSharedTable\(d\.getFullYear\(\), d\.getMonth\(\) \+ 1, targetUsers, container, capacity\)/);
   assert.doesNotMatch(render,/globalShiftData\.filter/);
 });
