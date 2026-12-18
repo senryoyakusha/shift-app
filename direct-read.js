@@ -139,7 +139,7 @@
       user.salon_work_stores = salonWorkStoresByStaff.get(staffKey);
     }
     for (var shift of canonicalShifts) {
-      if (shift?.shiftType !== "assistant_salon_work" || !shift.date) continue;
+      if (shift?.shiftType !== "assistant_salon_work" || !shift.date || Number(shift.segmentNo ?? 1) !== 1) continue;
       var stores = usersByLineId.get(shift.lineUserId)?.salon_work_stores;
       if (!stores) continue;
       var storeId = String(shift.storeId || "").trim() || null;

@@ -719,7 +719,9 @@
     function applyShift(label, color, store) {
         if (!activeDayElement) return;
         if (window.ShiftAssistant.byLabel(label) && !currentUserIsAssistant()) return;
-        globalShiftData = globalShiftData.filter(item => !(item.user_id === CURRENT_USER_ID && item.date === activeDateString));
+        const isEditingDay = item => item.user_id === CURRENT_USER_ID && item.date === activeDateString;
+        const previousLabel = globalShiftData.find(isEditingDay)?.shift_label;
+        globalShiftData = globalShiftData.filter(item => !isEditingDay(item));
         if (label) {
             let h = calcShiftData(label, store);
             let s = 1;
@@ -728,6 +730,7 @@
             globalShiftData.push({ user_id: CURRENT_USER_ID, user_name: currentUserObj.name, date: activeDateString, shift_label: label, color: color, store: store, work_hours: h, attendance_score: s });
         }
         localStorage.setItem('cached_shifts', JSON.stringify(globalShiftData));
+        window.shiftRememberSalonWorkEdit?.(activeDateString, label, previousLabel);
         applyDataToPersonalCalendar(); 
         let nextDateObj = new Date(activeDateString); nextDateObj.setDate(nextDateObj.getDate() + 1);
         const nextIso = `${nextDateObj.getFullYear()}-${('0' + (nextDateObj.getMonth() + 1)).slice(-2)}-${('0' + nextDateObj.getDate()).slice(-2)}`;

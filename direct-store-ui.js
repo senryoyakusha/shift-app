@@ -94,16 +94,35 @@
   }
 
   function salonWorkStoreId(user, date) {
-    var savedStores = user.salon_work_stores;
-    // Old caches don't identify which common stamps came from canonical READ.
-    if (!savedStores) return null;
-    if (Object.prototype.hasOwnProperty.call(savedStores, date)) return savedStores[date];
-    if (user.id !== CURRENT_USER_ID || !user.is_assistant) return null;
+    var locallyEdited = user.id === CURRENT_USER_ID && user.is_assistant &&
+      user.local_salon_work_dates?.includes(date);
+    if (!locallyEdited) return user.salon_work_stores?.[date] ?? null;
 
     var effectiveStoreIds = new Set(membershipRows(user)
       .filter(membership => membershipEffectiveOn(membership, date))
       .map(membership => membership.storeId ? String(membership.storeId) : null));
     return effectiveStoreIds.size === 1 ? [...effectiveStoreIds][0] : null;
+  }
+
+  function rememberSalonWorkEdit(date, label, previousLabel) {
+    if (label === previousLabel) return;
+    var user = globalUsersData.find(person => person.id === CURRENT_USER_ID);
+    if (!user) return;
+    var dates = new Set(user.local_salon_work_dates);
+    if (window.ShiftAssistant.byLabel(label)?.type === "assistant_salon_work") {
+      dates.add(date);
+    } else if (!dates.delete(date)) {
+      return;
+    }
+
+    // Keep the local preview across offline reloads, outside the shift cache
+    // that the existing write queue compares. The next canonical READ replaces it.
+    user.local_salon_work_dates = [...dates];
+    try {
+      localStorage.setItem("cached_users", JSON.stringify(globalUsersData));
+    } catch (_) {
+      // An unavailable cache must not interrupt the existing stamp operation.
+    }
   }
 
   function safeStoreId(store) {
@@ -325,6 +344,7 @@
   };
 
   window.shiftCapacityForStore = capacityForStore;
+  window.shiftRememberSalonWorkEdit = rememberSalonWorkEdit;
 
   try {
     if (Array.isArray(globalUsersData) && globalUsersData.length) applyPermissions();
