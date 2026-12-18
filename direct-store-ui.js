@@ -60,20 +60,69 @@
     return "var(--common-color)";
   }
 
-  function seatCountForStore(storeName) {
+  function capacityForStore(storeName) {
     var target = String(storeName || "").trim();
-    if (!target) return null;
+    var storeIds = new Set();
+    var seatCount = null;
     var users = Array.isArray(globalUsersData) ? globalUsersData : [];
     for (var i = 0; i < users.length; i++) {
       var memberships = membershipRows(users[i]);
       for (var j = 0; j < memberships.length; j++) {
         var membership = memberships[j];
         if (String(membership.storeName || "").trim() !== target) continue;
+        if (membership.storeId) storeIds.add(String(membership.storeId));
         var seats = Number(membership.seatCount);
-        if (Number.isFinite(seats) && seats > 0) return seats;
+        if (seatCount === null && Number.isFinite(seats) && seats > 0) seatCount = seats;
       }
     }
-    return null;
+    var storeId = storeIds.size === 1 ? [...storeIds][0] : null;
+    return { seatCount: seatCount, reservedStaffByDate: salonWorkReservations(storeId, users) };
+  }
+
+  function salonWorkReservations(storeId, users) {
+    var byDate = new Map();
+    if (!storeId) return byDate;
+    var usersById = new Map(users.map(user => [user.id, user]));
+    for (var shift of globalShiftData) {
+      if (shift.store !== "common" || window.ShiftAssistant.byLabel(shift.shift_label)?.type !== "assistant_salon_work") continue;
+      var user = usersById.get(shift.user_id);
+      if (!user || salonWorkStoreId(user, shift.date) !== storeId) continue;
+      if (!byDate.has(shift.date)) byDate.set(shift.date, new Set());
+      byDate.get(shift.date).add(user.staff_id || user.id);
+    }
+    return byDate;
+  }
+
+  function salonWorkStoreId(user, date) {
+    var locallyEdited = user.id === CURRENT_USER_ID && user.is_assistant &&
+      user.local_salon_work_dates?.includes(date);
+    if (!locallyEdited) return user.salon_work_stores?.[date] ?? null;
+
+    var effectiveStoreIds = new Set(membershipRows(user)
+      .filter(membership => membershipEffectiveOn(membership, date))
+      .map(membership => membership.storeId ? String(membership.storeId) : null));
+    return effectiveStoreIds.size === 1 ? [...effectiveStoreIds][0] : null;
+  }
+
+  function rememberSalonWorkEdit(date, label, previousLabel) {
+    if (label === previousLabel) return;
+    var user = globalUsersData.find(person => person.id === CURRENT_USER_ID);
+    if (!user) return;
+    var dates = new Set(user.local_salon_work_dates);
+    if (window.ShiftAssistant.byLabel(label)?.type === "assistant_salon_work") {
+      dates.add(date);
+    } else if (!dates.delete(date)) {
+      return;
+    }
+
+    // Keep the local preview across offline reloads, outside the shift cache
+    // that the existing write queue compares. The next canonical READ replaces it.
+    user.local_salon_work_dates = [...dates];
+    try {
+      localStorage.setItem("cached_users", JSON.stringify(globalUsersData));
+    } catch (_) {
+      // An unavailable cache must not interrupt the existing stamp operation.
+    }
   }
 
   function safeStoreId(store) {
@@ -294,7 +343,8 @@
     closePalette();
   };
 
-  window.shiftSeatCountForStore = seatCountForStore;
+  window.shiftCapacityForStore = capacityForStore;
+  window.shiftRememberSalonWorkEdit = rememberSalonWorkEdit;
 
   try {
     if (Array.isArray(globalUsersData) && globalUsersData.length) applyPermissions();
