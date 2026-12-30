@@ -3,7 +3,7 @@
 
   var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations";
   var JOURNAL_KEY = "shift_v2_direct_journal_v1";
-  var RECOVERY_VERSION = "2026-09-24.1";
+  var RECOVERY_VERSION = "2026-12-30.1";
   var RECOVERY_DELAY_MS = 5000;
   var RETRY_DELAY_MS = 2500;
   var MAX_BATCH = 30;
@@ -21,10 +21,6 @@
     } catch (_) {
       return undefined;
     }
-  }
-
-  function currentLineUserId() {
-    return localStorage.getItem("shift_app_user_id") || safeGlobal("CURRENT_USER_ID") || null;
   }
 
   function getAccessToken() {
@@ -53,31 +49,11 @@
   }
 
   function knownVersionForDate(date) {
-    try {
-      var versions = JSON.parse(localStorage.getItem("shift_v2_versions") || "{}");
-      var value = Number(versions && versions[date]);
-      return Number.isInteger(value) && value >= 1 ? value : null;
-    } catch (_) {
-      return null;
-    }
+    return window.ShiftLiveSession?.version(date) ?? null;
   }
 
   function readCachedRow(date) {
-    var rows;
-    try {
-      rows = JSON.parse(localStorage.getItem("cached_shifts") || "[]");
-    } catch (_) {
-      rows = [];
-    }
-    if (!Array.isArray(rows)) return null;
-    var lineUserId = currentLineUserId();
-    for (var i = rows.length - 1; i >= 0; i -= 1) {
-      var row = rows[i];
-      if (!row || row.date !== date) continue;
-      if (lineUserId && row.user_id !== lineUserId) continue;
-      return row;
-    }
-    return null;
+    return window.ShiftLiveSession?.row(date) ?? null;
   }
 
   function activeDateFromDom() {
@@ -160,41 +136,48 @@
   function readJournalRoot() {
     try {
       var parsed = JSON.parse(localStorage.getItem(JOURNAL_KEY) || "null");
-      if (parsed && parsed.version === 1 && parsed.users && typeof parsed.users === "object") return parsed;
+      if (parsed && parsed.version === 1 && parsed.users && typeof parsed.users === "object") {
+        if (!parsed.owners || typeof parsed.owners !== "object") parsed.owners = {};
+        return parsed;
+      }
     } catch (_) {}
-    return { version: 1, users: {} };
+    return { version: 1, users: {}, owners: {} };
   }
 
   function saveJournalRoot(root) {
     localStorage.setItem(JOURNAL_KEY, JSON.stringify(root));
   }
 
-  function userEntries(root, lineUserId, create) {
-    if (!root.users[lineUserId] && create) root.users[lineUserId] = {};
-    return root.users[lineUserId] || null;
-  }
-
-  function persistJournal(lineUserId, operation) {
+  function persistJournal(viewer, operation) {
     var root = readJournalRoot();
-    var entries = userEntries(root, lineUserId, true);
+    var entries = root.owners[viewer.key] ??= {};
     entries[operation.shiftKey] = operation;
+    const legacy = root.users[viewer.lineUserId];
+    const superseded = legacy?.[operation.shiftKey];
+    if (superseded && (!superseded.ownerKey || superseded.ownerKey === viewer.key)) {
+      delete legacy[operation.shiftKey];
+      if (!Object.keys(legacy).length) delete root.users[viewer.lineUserId];
+    }
     saveJournalRoot(root);
   }
 
   function journalCount() {
-    var lineUserId = currentLineUserId();
-    if (!lineUserId) return 0;
-    var entries = userEntries(readJournalRoot(), lineUserId, false);
-    return entries ? Object.keys(entries).length : 0;
+    return pendingOperations().length;
+  }
+
+  function pendingOperations() {
+    var viewer = window.ShiftLiveSession?.current();
+    if (!viewer) return [];
+    var root = readJournalRoot();
+    var scoped = root.owners[viewer.key] ?? {};
+    var legacy = Object.values(root.users[viewer.lineUserId] ?? {}).filter(operation =>
+      operation && (!operation.ownerKey || operation.ownerKey === viewer.key) && !scoped[operation.shiftKey],
+    );
+    return [...legacy, ...Object.values(scoped)];
   }
 
   function cachedWriteConfig() {
-    try {
-      var cached = JSON.parse(localStorage.getItem("shift_v2_direct_config") || "null");
-      return cached && cached.value ? cached.value : null;
-    } catch (_) {
-      return null;
-    }
+    return window.ShiftV2DirectSync?.currentConfig() ?? null;
   }
 
   function writeEnabled(config) {
@@ -228,27 +211,29 @@
     return "";
   }
 
-  function clearAcknowledgedJournal(requestOperations, acknowledgedIds) {
-    var lineUserId = currentLineUserId();
-    if (!lineUserId || !Array.isArray(acknowledgedIds) || !acknowledgedIds.length) return;
+  function clearAcknowledgedJournal(viewer, requestOperations, acknowledgedIds) {
+    if (!viewer || !Array.isArray(acknowledgedIds) || !acknowledgedIds.length) return;
     var root = readJournalRoot();
-    var entries = userEntries(root, lineUserId, false);
-    if (!entries) return;
-
+    var scoped = root.owners[viewer.key];
+    var legacy = root.users[viewer.lineUserId];
     acknowledgedIds.forEach(function (operationId) {
       var requestOperation = (requestOperations || []).find(function (operation) {
         return operation && operation.operationId === operationId;
       });
       if (!requestOperation || !requestOperation.date) return;
       var key = requestOperation.date + ":1";
-      var journalOperation = entries[key];
-      if (!journalOperation) return;
-      if (journalOperation.operationId === operationId || sameDesiredState(journalOperation, requestOperation)) {
-        delete entries[key];
+      for (const entries of [scoped, legacy]) {
+        const journalOperation = entries?.[key];
+        if (!journalOperation || (journalOperation.ownerKey && journalOperation.ownerKey !== viewer.key)) continue;
+        const requestIsNewer = Date.parse(requestOperation.clientCreatedAt) > Date.parse(journalOperation.clientCreatedAt);
+        if (journalOperation.operationId === operationId || (requestIsNewer && sameDesiredState(journalOperation, requestOperation))) {
+          delete entries[key];
+        }
       }
     });
 
-    if (Object.keys(entries).length === 0) delete root.users[lineUserId];
+    if (scoped && !Object.keys(scoped).length) delete root.owners[viewer.key];
+    if (legacy && !Object.keys(legacy).length) delete root.users[viewer.lineUserId];
     saveJournalRoot(root);
   }
 
@@ -259,6 +244,7 @@
       var url = requestUrl(input);
       var method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
       var requestOperations = [];
+      var viewer = window.ShiftLiveSession?.current();
       if (url === OPERATIONS_URL && method === "POST") {
         try {
           var requestBody = JSON.parse((init && init.body) || "{}");
@@ -271,6 +257,7 @@
           response.clone().json().then(function (payload) {
             var result = payload && payload.result ? payload.result : {};
             clearAcknowledgedJournal(
+              viewer,
               requestOperations,
               Array.isArray(result.acknowledgedOperationIds) ? result.acknowledgedOperationIds : []
             );
@@ -283,16 +270,17 @@
     window.fetch = wrappedFetch;
   }
 
-  async function sendJournalBatch(accessToken, operations) {
+  async function sendJournalBatch(viewer, accessToken, operations) {
     var response = await fetch(OPERATIONS_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accessToken: accessToken, operations: operations })
+      body: JSON.stringify({ accessToken: accessToken, operations: operations.map(({ ownerKey: _ownerKey, ...operation }) => operation) })
     });
     if (!response.ok) throw new Error("Shift recovery HTTP " + response.status);
     var payload = await response.json();
     var result = payload && payload.result ? payload.result : {};
     clearAcknowledgedJournal(
+      viewer,
       operations,
       Array.isArray(result.acknowledgedOperationIds) ? result.acknowledgedOperationIds : []
     );
@@ -300,9 +288,9 @@
 
   async function recoverJournal() {
     if (state.recoveryRunning || !navigator.onLine) return;
-    var lineUserId = currentLineUserId();
+    var viewer = window.ShiftLiveSession?.current();
     var accessToken = getAccessToken();
-    if (!lineUserId || !accessToken) return;
+    if (!viewer || !accessToken) return;
 
     var config = cachedWriteConfig();
     if (!config) {
@@ -312,39 +300,21 @@
 
     state.recoveryRunning = true;
     try {
-      var root = readJournalRoot();
-      var entries = userEntries(root, lineUserId, false);
-      if (!entries) return;
-
-      if (!writeEnabled(config)) {
-        delete root.users[lineUserId];
-        saveJournalRoot(root);
-        return;
-      }
-
-      var eligible = [];
-      Object.keys(entries).forEach(function (key) {
-        var operation = entries[key];
-        if (!operation || !operation.date || !isWriteDate(config, operation.date)) {
-          delete entries[key];
-          return;
-        }
-        eligible.push(operation);
-      });
-      if (Object.keys(entries).length === 0) delete root.users[lineUserId];
-      saveJournalRoot(root);
+      var eligible = pendingOperations().filter(operation => operation.date && isWriteDate(config, operation.date));
 
       eligible.sort(function (a, b) {
         return String(a.clientCreatedAt).localeCompare(String(b.clientCreatedAt));
       });
       for (var offset = 0; offset < eligible.length; offset += MAX_BATCH) {
-        await sendJournalBatch(accessToken, eligible.slice(offset, offset + MAX_BATCH));
+        if (window.ShiftLiveSession?.current()?.key !== viewer.key || getAccessToken() !== accessToken) break;
+        await sendJournalBatch(viewer, accessToken, eligible.slice(offset, offset + MAX_BATCH));
       }
     } catch (error) {
       console.warn("Shift v2 recovery journal send failed", error);
       scheduleRecovery(RETRY_DELAY_MS);
     } finally {
       state.recoveryRunning = false;
+      if (window.ShiftLiveSession?.current()?.key !== viewer.key) scheduleRecovery(RECOVERY_DELAY_MS);
     }
   }
 
@@ -357,11 +327,7 @@
 
   function coalesceOperation(operation) {
     if (!operation || !operation.shiftKey) return operation;
-    var lineUserId = currentLineUserId();
-    if (!lineUserId) return operation;
-
-    var entries = userEntries(readJournalRoot(), lineUserId, false);
-    var journalOperation = entries && entries[operation.shiftKey];
+    var journalOperation = pendingOperations().find(entry => entry.shiftKey === operation.shiftKey);
     if (!journalOperation || !sameDesiredState(journalOperation, operation)) return operation;
 
     return Object.assign({}, operation, {
@@ -381,9 +347,11 @@
       var palette = document.getElementById("paletteOverlay");
       if (!palette || !palette.contains(button)) return;
       var date = activeDateFromDom();
-      if (!date) return;
+      var viewer = window.ShiftLiveSession?.current();
+      if (!date || !viewer) return;
       state.pendingStampClick = {
         button: button,
+        ownerKey: viewer.key,
         date: date,
         beforeSerialized: JSON.stringify(readCachedRow(date) || null)
       };
@@ -401,14 +369,14 @@
       try {
         var after = readCachedRow(intent.date);
         if (JSON.stringify(after || null) === intent.beforeSerialized) return;
-        var lineUserId = currentLineUserId();
-        if (!lineUserId) return;
+        var viewer = window.ShiftLiveSession?.current();
+        if (!viewer || viewer.key !== intent.ownerKey) return;
         var operation = directOperationFromRow(intent.date, after);
         if (!operation) return;
 
         // Intentionally synchronous inside the click task: the journal commit
         // completes before control returns to the LIFF/WebView host.
-        persistJournal(lineUserId, operation);
+        persistJournal(viewer, { ...operation, ownerKey: viewer.key });
         scheduleRecovery(RECOVERY_DELAY_MS);
       } catch (error) {
         console.warn("Shift v2 recovery journal capture failed", error);
@@ -421,7 +389,7 @@
     clearInterval(state.identityTimer);
     state.identityTimer = setInterval(function () {
       attempts += 1;
-      if (currentLineUserId() && getAccessToken()) {
+      if (window.ShiftLiveSession?.current() && getAccessToken()) {
         clearInterval(state.identityTimer);
         state.identityTimer = null;
         scheduleRecovery(RECOVERY_DELAY_MS);
@@ -448,6 +416,7 @@
     version: RECOVERY_VERSION,
     recoverNow: recoverJournal,
     journalCount: journalCount,
+    pendingOperations: pendingOperations,
     coalesceOperation: coalesceOperation
   };
 })();

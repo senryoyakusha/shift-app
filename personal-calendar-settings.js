@@ -26,7 +26,8 @@
   }
 
   async function post(path, payload) {
-    if (!window.liff || !liff.isLoggedIn()) throw new Error('LINEでログインしてください。');
+    const viewer = window.ShiftLiveSession?.current();
+    if (!viewer || !window.liff || !liff.isLoggedIn()) throw new Error('LINEで本人確認してください。');
     const accessToken = liff.getAccessToken();
     if (!accessToken) throw new Error('LINE認証が切れています。');
     const response = await fetch(base + path, {
@@ -42,7 +43,11 @@
           ? 'LINEのログイン状態を確認してください。'
           : '接続情報を取得できませんでした。');
     }
-    return response.json();
+    const result = await response.json();
+    if (window.ShiftLiveSession.current() !== viewer || liff.getAccessToken() !== accessToken) {
+      throw new Error('LINEの本人確認が変更されました。');
+    }
+    return result;
   }
 
   window.loadShiftPersonalCalendarSettings = async function () {

@@ -115,14 +115,8 @@
       return;
     }
 
-    // Keep the local preview across offline reloads, outside the shift cache
-    // that the existing write queue compares. The next canonical READ replaces it.
+    // Keep the preview in the verified session. The recovery journal holds the operation.
     user.local_salon_work_dates = [...dates];
-    try {
-      localStorage.setItem("cached_users", JSON.stringify(globalUsersData));
-    } catch (_) {
-      // An unavailable cache must not interrupt the existing stamp operation.
-    }
   }
 
   function safeStoreId(store) {
@@ -221,6 +215,7 @@
   };
 
   window.switchView = function (viewName) {
+    if (!window.ShiftLiveSession.current()) return;
     currentView = viewName;
     document.getElementById("personalView").style.display = viewName === "personal" ? "block" : "none";
     document.getElementById("sharedView").style.display = viewName === "shared" ? "block" : "none";
@@ -279,10 +274,11 @@
           else grid.appendChild(button);
         });
     });
-    if (customChanged) localStorage.setItem("my_custom_stamps", JSON.stringify(myCustomStamps));
+    if (customChanged) persistCustomStamps();
   };
 
   window.openPalette = function (element, dateText, dateIso) {
+    if (!currentShiftDateAllowed(dateIso)) return;
     if (activeDayElement) activeDayElement.classList.remove("active-focus");
     activeDayElement = element;
     activeDateString = dateIso;
@@ -324,6 +320,7 @@
   };
 
   window.createCustomStamp = function (targetStore) {
+    if (!window.ShiftLiveSession.current()) return;
     var shift = window.ShiftTime.promptCustom();
     if (!shift) return;
 
@@ -337,7 +334,7 @@
     };
     if (!myCustomStamps.some(function (stamp) { return stamp.label === finalLabel && stamp.store === targetStore; })) {
       myCustomStamps.push(stampData);
-      localStorage.setItem("my_custom_stamps", JSON.stringify(myCustomStamps));
+      persistCustomStamps();
     }
     applyShift(finalLabel, color, targetStore);
     closePalette();
