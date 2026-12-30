@@ -152,12 +152,6 @@
     var root = readJournalRoot();
     var entries = root.owners[viewer.key] ??= {};
     entries[operation.shiftKey] = operation;
-    const legacy = root.users[viewer.lineUserId];
-    const superseded = legacy?.[operation.shiftKey];
-    if (superseded && (!superseded.ownerKey || superseded.ownerKey === viewer.key)) {
-      delete legacy[operation.shiftKey];
-      if (!Object.keys(legacy).length) delete root.users[viewer.lineUserId];
-    }
     saveJournalRoot(root);
   }
 
@@ -168,12 +162,10 @@
   function pendingOperations() {
     var viewer = window.ShiftLiveSession?.current();
     if (!viewer) return [];
-    var root = readJournalRoot();
-    var scoped = root.owners[viewer.key] ?? {};
-    var legacy = Object.values(root.users[viewer.lineUserId] ?? {}).filter(operation =>
-      operation && (!operation.ownerKey || operation.ownerKey === viewer.key) && !scoped[operation.shiftKey],
-    );
-    return [...legacy, ...Object.values(scoped)];
+    // Legacy buckets identify a LINE account only. A Staff re-link must not
+    // display, send or acknowledge any retained record from those buckets.
+    var scoped = readJournalRoot().owners[viewer.key] ?? {};
+    return Object.values(scoped).filter(operation => operation?.ownerKey === viewer.key);
   }
 
   function cachedWriteConfig() {
@@ -215,25 +207,21 @@
     if (!viewer || !Array.isArray(acknowledgedIds) || !acknowledgedIds.length) return;
     var root = readJournalRoot();
     var scoped = root.owners[viewer.key];
-    var legacy = root.users[viewer.lineUserId];
     acknowledgedIds.forEach(function (operationId) {
       var requestOperation = (requestOperations || []).find(function (operation) {
         return operation && operation.operationId === operationId;
       });
       if (!requestOperation || !requestOperation.date) return;
       var key = requestOperation.date + ":1";
-      for (const entries of [scoped, legacy]) {
-        const journalOperation = entries?.[key];
-        if (!journalOperation || (journalOperation.ownerKey && journalOperation.ownerKey !== viewer.key)) continue;
-        const requestIsNewer = Date.parse(requestOperation.clientCreatedAt) > Date.parse(journalOperation.clientCreatedAt);
-        if (journalOperation.operationId === operationId || (requestIsNewer && sameDesiredState(journalOperation, requestOperation))) {
-          delete entries[key];
-        }
+      const journalOperation = scoped?.[key];
+      if (journalOperation?.ownerKey !== viewer.key) return;
+      const requestIsNewer = Date.parse(requestOperation.clientCreatedAt) > Date.parse(journalOperation.clientCreatedAt);
+      if (journalOperation.operationId === operationId || (requestIsNewer && sameDesiredState(journalOperation, requestOperation))) {
+        delete scoped[key];
       }
     });
 
     if (scoped && !Object.keys(scoped).length) delete root.owners[viewer.key];
-    if (legacy && !Object.keys(legacy).length) delete root.users[viewer.lineUserId];
     saveJournalRoot(root);
   }
 
@@ -248,14 +236,16 @@
       if (url === OPERATIONS_URL && method === "POST") {
         try {
           var requestBody = JSON.parse((init && init.body) || "{}");
-          requestOperations = Array.isArray(requestBody.operations) ? requestBody.operations : [];
+          requestOperations = viewer && requestBody.expectedStaffId === viewer.staffId && Array.isArray(requestBody.operations)
+            ? requestBody.operations : [];
         } catch (_) {}
       }
 
       return previousFetch(input, init).then(function (response) {
-        if (url === OPERATIONS_URL && method === "POST" && response && typeof response.clone === "function") {
+        if (requestOperations.length && response.ok && typeof response.clone === "function") {
           response.clone().json().then(function (payload) {
             var result = payload && payload.result ? payload.result : {};
+            if (result.staffId !== viewer.staffId) return;
             clearAcknowledgedJournal(
               viewer,
               requestOperations,
@@ -274,11 +264,19 @@
     var response = await fetch(OPERATIONS_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accessToken: accessToken, operations: operations.map(({ ownerKey: _ownerKey, ...operation }) => operation) })
+      body: JSON.stringify({
+        accessToken: accessToken,
+        expectedStaffId: viewer.staffId,
+        operations: operations.map(({ ownerKey: _ownerKey, ...operation }) => operation),
+      })
     });
-    if (!response.ok) throw new Error("Shift recovery HTTP " + response.status);
     var payload = await response.json();
     var result = payload && payload.result ? payload.result : {};
+    if (payload?.error === "line_staff_binding_changed" || (response.ok && result.staffId !== viewer.staffId)) {
+      window.ShiftLiveSession?.rejectViewer(viewer);
+      return;
+    }
+    if (!response.ok) throw new Error("Shift recovery HTTP " + response.status);
     clearAcknowledgedJournal(
       viewer,
       operations,

@@ -391,7 +391,8 @@
   }
 
   async function loadConfig() {
-    var ownerKey = currentOwner();
+    var viewer = window.ShiftLiveSession?.current();
+    var ownerKey = viewer?.key;
     var accessToken = getAccessToken();
     if (!ownerKey || !accessToken) return null;
     if (state.configLoading?.ownerKey === ownerKey && state.configLoading.accessToken === accessToken) return currentConfig();
@@ -401,11 +402,18 @@
       var response = await fetch(CONFIG_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accessToken: accessToken })
+        body: JSON.stringify({ accessToken: accessToken, expectedStaffId: viewer.staffId })
       });
-      if (!response.ok) throw new Error("Shift direct config HTTP " + response.status);
-      var payload = await response.json();
+      var payload = await response.json().catch(() => ({}));
       if (ownerKey !== currentOwner() || accessToken !== getAccessToken()) return null;
+      if (payload?.error === "line_staff_binding_changed" || response.status === 401) {
+        window.ShiftLiveSession?.rejectViewer(viewer);
+        return null;
+      }
+      if (!response.ok || payload?.boundStaffId !== viewer.staffId) {
+        state.config = null;
+        throw new Error("Shift direct config could not confirm Staff: " + response.status);
+      }
       state.config = payload && payload.config
         ? payload.config
         : { enabled: false, writeMode: "direct_only" };
@@ -440,7 +448,8 @@
 
   async function drainDirectQueue() {
     if (state.directRunning || !navigator.onLine) return;
-    var ownerKey = currentOwner();
+    var viewer = window.ShiftLiveSession?.current();
+    var ownerKey = viewer?.key;
     if (!ownerKey) return;
     if (!currentConfig()) {
       await loadConfig();
@@ -463,6 +472,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               accessToken: accessToken,
+              expectedStaffId: viewer.staffId,
               operations: batch.map(function (op) {
                 var copy = Object.assign({}, op);
                 delete copy.shiftKey;
@@ -492,6 +502,10 @@
             error: payload && payload.error ? payload.error : null
           });
           console.warn("Shift v2 direct save rejected", response.status, payload);
+          if (payload?.error === "line_staff_binding_changed" || response.status === 401) {
+            window.ShiftLiveSession?.rejectViewer(viewer);
+            break;
+          }
           if (response.status >= 500 || response.status === 429) {
             setTimeout(function () { scheduleDrain(0); }, RETRY_DELAY_MS);
           }
@@ -499,6 +513,10 @@
         }
 
         var result = payload && payload.result ? payload.result : {};
+        if (result.staffId !== viewer.staffId) {
+          window.ShiftLiveSession?.rejectViewer(viewer);
+          break;
+        }
         var sentIds = new Set(batch.map(op => op.operationId));
         var acknowledged = Array.isArray(result.acknowledgedOperationIds)
           ? result.acknowledgedOperationIds.filter(id => sentIds.has(id))

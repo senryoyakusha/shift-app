@@ -2,7 +2,7 @@
   "use strict";
 
   var FULL_READ_URL = "https://os.senryoyakusha.com/api/shifts/line/read-full";
-  var READ_VERSION = "2026-12-30.1";
+  var READ_VERSION = "2026-12-30.2";
 
   function recordDebug(eventName, detail) {
     try {
@@ -165,13 +165,13 @@
     return { shifts: shifts, users: users, currentUser: currentUser, scope: { from: from, to: to }, versions: versions };
   }
 
-  async function readFull({ accessToken = getAccessToken(), signal } = {}) {
+  async function readFull({ accessToken = getAccessToken(), expectedStaffId, signal } = {}) {
     if (!accessToken) throw new Error("LINE access token is unavailable");
 
     var response = await fetch(FULL_READ_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accessToken: accessToken }),
+      body: JSON.stringify({ accessToken: accessToken, expectedStaffId: expectedStaffId }),
       signal: signal,
       cache: "no-store"
     });
@@ -185,6 +185,11 @@
 
     var payload = await response.json();
     var body = buildBody(payload);
+    if (expectedStaffId && body.currentUser.staff_id !== expectedStaffId) {
+      var error = new Error("Shift canonical Staff binding changed");
+      error.status = 409;
+      throw error;
+    }
     recordDebug("canonical_read_ok", {
       userCount: body.users.length,
       shiftCount: body.shifts.length

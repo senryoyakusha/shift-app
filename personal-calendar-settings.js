@@ -33,10 +33,14 @@
     const response = await fetch(base + path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accessToken, ...payload }),
+      body: JSON.stringify({ ...payload, accessToken, expectedStaffId: viewer.staffId }),
       cache: 'no-store',
     });
     if (!response.ok) {
+      const problem = await response.json().catch(() => ({}));
+      if (problem?.error === 'line_staff_binding_changed' || response.status === 401) {
+        window.ShiftLiveSession.rejectViewer(viewer);
+      }
       throw new Error(response.status === 503
         ? '連携状態を確認できませんでした。時間をおいて再度開いてください。'
         : response.status === 401
