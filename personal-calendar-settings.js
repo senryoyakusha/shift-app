@@ -3,7 +3,7 @@
  * No credentials are saved in localStorage. */
 (function () {
   'use strict';
-  const base = 'https://os.senryoyakusha.com';
+  const endpoint = 'https://os.senryoyakusha.com/api/shifts/line/calendar/bound-v1';
   let busy = false;
 
   function element(id) {
@@ -25,16 +25,17 @@
     if (target) target.style.display = visible ? 'block' : 'none';
   }
 
-  async function post(path, payload) {
+  async function post(calendarAction, payload) {
     const viewer = window.ShiftLiveSession?.current();
     if (!viewer || !window.liff || !liff.isLoggedIn()) throw new Error('LINEで本人確認してください。');
     const accessToken = liff.getAccessToken();
     if (!accessToken) throw new Error('LINE認証が切れています。');
-    const response = await fetch(base + path, {
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, accessToken, expectedStaffId: viewer.staffId }),
+      body: JSON.stringify({ ...payload, calendarAction, accessToken, expectedStaffId: viewer.staffId }),
       cache: 'no-store',
+      redirect: 'error',
     });
     if (!response.ok) {
       const problem = await response.json().catch(() => ({}));
@@ -67,13 +68,13 @@
     connectionMessage('接続状態を確認中…');
     message('同期状態を確認中…');
     try {
-      const config = await post('/api/shifts/line/config', {});
+      const config = await post('config', {});
       const mode = config?.config?.calendarSyncMode;
       if (['none', 'all', 'common'].includes(mode)) {
         const select = element('shiftPersonalCalendarMode');
         if (select) select.value = mode;
       }
-      const status = await post('/api/shifts/line/calendar/status', {});
+      const status = await post('status', {});
       const selectedMode = status.syncMode || mode || 'none';
       const counts = status.counts || {};
       const pending = (counts.pending || 0) + (counts.processing || 0);
@@ -173,7 +174,7 @@
     let saved = false;
     try {
       message('同期するシフトを保存しています…');
-      await post('/api/shifts/line/config', { syncMode: mode });
+      await post('config', { syncMode: mode });
       saved = true;
       message('保存しました。');
     } catch (error) {
@@ -189,7 +190,7 @@
     busy = true;
     try {
       connectionMessage('Googleの接続画面を開いています…');
-      const data = await post('/api/shifts/line/calendar/connect', {});
+      const data = await post('connect', {});
       const url = new URL(data.authorizeUrl);
       if (url.origin !== base || url.pathname !== '/api/shifts/line/calendar/authorize') {
         throw new Error('Googleの接続先を確認できませんでした。');
@@ -210,13 +211,13 @@
     busy = true;
     try {
       message('選んだシフトをGoogleカレンダーに登録しています…');
-      let result = await post('/api/shifts/line/calendar/retry', { action: 'activate_create_only' });
+      let result = await post('retry', { action: 'activate_create_only' });
       if (!result || result.ok !== true) throw new Error('登録の進行状況を確認できませんでした。');
       let batches = 1;
       while (result.ok && !result.complete && result.pending > 0
         && result.failures === 0 && batches < 40) {
         message('選んだシフトを登録中です。残りの処理 ' + result.pending + '件...');
-        const next = await post('/api/shifts/line/calendar/retry', { action: 'drain_create_only' });
+        const next = await post('retry', { action: 'drain_create_only' });
         if (!next || next.ok !== true) throw new Error('登録の進行状況を確認できませんでした。');
         result = next;
         batches++;
@@ -242,7 +243,7 @@
     if (busy) return;
     busy=true;
     try {
-      const result=await post('/api/shifts/line/calendar/retry',{});
+      const result=await post('retry',{});
       message(result.requeued>0
         ? '安全に再試行できる '+result.requeued+'件を処理待ちに戻しました。'
         : '自動で再試行できる項目はありません。要確認の予定は管理者が照合します。');
