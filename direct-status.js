@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations";
+  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations/bound-v1";
   var STATUS_VERSION = "2026-09-24.1";
   var hideTimer = null;
   var pendingStamp = null;

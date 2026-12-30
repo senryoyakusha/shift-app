@@ -2,7 +2,7 @@
   "use strict";
 
   var FULL_READ_URL = "https://os.senryoyakusha.com/api/shifts/line/read-full";
-  var READ_VERSION = "2026-12-18.1";
+  var READ_VERSION = "2026-12-30.2";
 
   function recordDebug(eventName, detail) {
     try {
@@ -21,24 +21,6 @@
     } catch (_) {
       return null;
     }
-  }
-
-  function rememberVersions(shifts, lineUserId) {
-    if (!lineUserId) return;
-    try {
-      var versions = JSON.parse(localStorage.getItem("shift_v2_versions") || "{}");
-      (Array.isArray(shifts) ? shifts : []).forEach(function (shift) {
-        if (
-          shift
-          && String(shift.lineUserId || "") === String(lineUserId)
-          && shift.date
-          && Number.isInteger(Number(shift.version))
-        ) {
-          versions[shift.date] = Number(shift.version);
-        }
-      });
-      localStorage.setItem("shift_v2_versions", JSON.stringify(versions));
-    } catch (_) {}
   }
 
   function canonicalShiftLabel(shift) {
@@ -97,6 +79,20 @@
     };
   }
 
+  function previewOperation(operation, viewer) {
+    if (operation?.operationKind !== "upsert") return null;
+    return canonicalToLegacyShape({
+      lineUserId: viewer.id,
+      staffName: viewer.name,
+      date: operation.date,
+      shiftType: operation.shiftType,
+      storeName: operation.storeKey,
+      startTime: operation.startTime,
+      endTime: operation.endTime,
+      workHours: operation.workHours,
+    });
+  }
+
   function userToLegacyShape(user) {
     var lineUserId = String(user && user.lineUserId || "");
     if (!lineUserId) return null;
@@ -114,19 +110,30 @@
   }
 
   function buildBody(payload) {
-    if (!payload || payload.readMode !== "full_pure") {
+    var from = payload?.scope?.allowedFrom;
+    var to = payload?.scope?.allowedTo;
+    var lineUserId = payload?.staff?.lineUserId;
+    var staffId = payload?.staff?.staffId;
+    var isDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+    if (payload?.ok !== true || payload.readMode !== "full_pure" || !isDate(from) || !isDate(to) || to < from ||
+        typeof lineUserId !== "string" || !lineUserId || typeof staffId !== "string" || !staffId ||
+        !Array.isArray(payload.users) || !Array.isArray(payload.shifts)) {
       throw new Error("Shift canonical read contract mismatch");
     }
 
     var users = (Array.isArray(payload.users) ? payload.users : [])
       .map(userToLegacyShape)
       .filter(Boolean);
-    var canonicalShifts = Array.isArray(payload.shifts) ? payload.shifts : [];
+    var matchingUsers = users.filter(user => user.id === lineUserId);
+    if (matchingUsers.length !== 1 || matchingUsers[0].staff_id !== staffId) {
+      throw new Error("Shift canonical read returned mismatched staff");
+    }
+    var currentUser = matchingUsers[0];
+    var canonicalShifts = payload.shifts.filter(shift => isDate(shift?.date) && shift.date >= from && shift.date <= to);
     var shifts = canonicalShifts
       .map(canonicalToLegacyShape)
       .filter(Boolean);
 
-    if (!users.length) throw new Error("Shift canonical read returned no users");
     // Keep seat attribution in the shared roster cache. The shift cache is also
     // used to compare stamps when deciding whether an operation must be queued.
     var usersByLineId = new Map(users.map(user => [user.id, user]));
@@ -146,35 +153,43 @@
       var priorStore = stores[shift.date];
       stores[shift.date] = priorStore === undefined || priorStore === storeId ? storeId : null;
     }
-    var currentLineUserId = payload.staff && payload.staff.lineUserId
-      ? String(payload.staff.lineUserId)
-      : "";
-    var currentUser = users.find(user => user.id === currentLineUserId);
-    if (currentUser && typeof payload.staff.isRegularEmployee === "boolean") {
+    if (typeof payload.staff.isRegularEmployee === "boolean") {
       currentUser.is_regular_employee = payload.staff.isRegularEmployee;
     }
-    rememberVersions(canonicalShifts, currentLineUserId);
-
-    return { shifts: shifts, users: users };
+    var versions = new Map();
+    for (var shift of canonicalShifts) {
+      if (shift.lineUserId === lineUserId && Number(shift.segmentNo ?? 1) === 1 && Number.isInteger(Number(shift.version))) {
+        versions.set(shift.date, Number(shift.version));
+      }
+    }
+    return { shifts: shifts, users: users, currentUser: currentUser, scope: { from: from, to: to }, versions: versions };
   }
 
-  async function readFull() {
-    var accessToken = getAccessToken();
+  async function readFull({ accessToken = getAccessToken(), expectedStaffId, signal } = {}) {
     if (!accessToken) throw new Error("LINE access token is unavailable");
 
     var response = await fetch(FULL_READ_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accessToken: accessToken })
+      body: JSON.stringify({ accessToken: accessToken, expectedStaffId: expectedStaffId }),
+      signal: signal,
+      cache: "no-store"
     });
 
     if (!response.ok) {
       recordDebug("canonical_read_rejected", { status: response.status });
-      throw new Error("Shift canonical read HTTP " + response.status);
+      var error = new Error("Shift canonical read HTTP " + response.status);
+      error.status = response.status;
+      throw error;
     }
 
     var payload = await response.json();
     var body = buildBody(payload);
+    if (expectedStaffId && body.currentUser.staff_id !== expectedStaffId) {
+      var error = new Error("Shift canonical Staff binding changed");
+      error.status = 409;
+      throw error;
+    }
     recordDebug("canonical_read_ok", {
       userCount: body.users.length,
       shiftCount: body.shifts.length
@@ -184,6 +199,7 @@
 
   window.ShiftV2CanonicalRead = {
     version: READ_VERSION,
-    readFull: readFull
+    readFull: readFull,
+    previewOperation: previewOperation
   };
 })();

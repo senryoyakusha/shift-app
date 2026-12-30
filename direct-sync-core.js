@@ -2,19 +2,23 @@
   "use strict";
 
   var CONFIG_URL = "https://os.senryoyakusha.com/api/shifts/line/config";
-  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations";
-  var DB_NAME = "senryoyakusha-shift-v2";
+  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations/bound-v1";
+  // The legacy IndexedDB queue has no owner field. Leave it intact and use the
+  // authenticated journal for recovery instead of assigning old rows to a viewer.
+  var DB_NAME = "senryoyakusha-shift-v2-verified";
   var DB_VERSION = 1;
   var STORE_NAME = "lineOperations";
   var MAX_BATCH = 30;
   var RETRY_DELAY_MS = 2500;
-  var ADAPTER_VERSION = "2026-09-24.1";
+  var ADAPTER_VERSION = "2026-12-30.1";
 
   var state = {
     config: null,
+    configOwner: null,
+    configToken: null,
     directRunning: false,
     directTimer: null,
-    configLoading: false,
+    configLoading: null,
     pendingStampClick: null
   };
 
@@ -69,7 +73,7 @@
   }
 
   function isDirectDate(date) {
-    var config = state.config;
+    var config = currentConfig();
     if (!config || config.enabled !== true) return false;
     if (config.allowedFrom && date < config.allowedFrom) return false;
     if (config.allowedTo && date > config.allowedTo) return false;
@@ -77,13 +81,7 @@
   }
 
   function knownVersionForDate(date) {
-    try {
-      var versions = JSON.parse(localStorage.getItem("shift_v2_versions") || "{}");
-      var value = Number(versions && versions[date]);
-      return Number.isInteger(value) && value >= 1 ? value : null;
-    } catch (_) {
-      return null;
-    }
+    return window.ShiftLiveSession?.version(date) ?? null;
   }
 
   function openDb() {
@@ -130,7 +128,7 @@
         cursorRequest.onsuccess = function () {
           var cursor = cursorRequest.result;
           if (cursor) {
-            cursor.delete();
+            if (cursor.value.ownerKey === operation.ownerKey) cursor.delete();
             cursor.continue();
           } else {
             store.put(operation);
@@ -146,7 +144,7 @@
     }
   }
 
-  async function takeBatch(limit) {
+  async function takeBatch(limit, ownerKey) {
     var db = await openDb();
     try {
       return await new Promise(function (resolve, reject) {
@@ -154,7 +152,9 @@
         var store = tx.objectStore(STORE_NAME);
         var request = store.getAll();
         request.onsuccess = function () {
-          var rows = request.result || [];
+          var rows = (request.result || []).filter(function (operation) {
+            return operation.ownerKey === ownerKey && isDirectDate(operation.date);
+          });
           rows.sort(function (a, b) {
             return String(a.clientCreatedAt).localeCompare(String(b.clientCreatedAt));
           });
@@ -197,15 +197,6 @@
     } finally {
       db.close();
     }
-  }
-
-  async function clearOutsideRollout() {
-    if (!state.config) return;
-    var rows = await takeBatch(5000);
-    var remove = rows
-      .filter(function (row) { return !isDirectDate(row.date); })
-      .map(function (row) { return row.operationId; });
-    await removeOperations(remove);
   }
 
   function directOperationFromStamp(date, label, store, exactWorkHours) {
@@ -277,8 +268,13 @@
     });
   }
 
-  function currentLineUserId() {
-    return localStorage.getItem("shift_app_user_id") || safeGlobal("CURRENT_USER_ID") || null;
+  function currentOwner() {
+    return window.ShiftLiveSession?.current()?.key ?? null;
+  }
+
+  function currentConfig() {
+    var owner = currentOwner();
+    return owner && owner === state.configOwner && getAccessToken() === state.configToken ? state.config : null;
   }
 
   function activeDateFromDom() {
@@ -289,25 +285,11 @@
   }
 
   function readCachedRow(date) {
-    var rows;
-    try {
-      rows = JSON.parse(localStorage.getItem("cached_shifts") || "[]");
-    } catch (_) {
-      rows = [];
-    }
-    if (!Array.isArray(rows)) return null;
-    var lineUserId = currentLineUserId();
-    for (var i = rows.length - 1; i >= 0; i -= 1) {
-      var row = rows[i];
-      if (!row || row.date !== date) continue;
-      if (lineUserId && row.user_id !== lineUserId) continue;
-      return row;
-    }
-    return null;
+    return window.ShiftLiveSession?.row(date) ?? null;
   }
 
   async function captureCommittedStamp(intent) {
-    if (!intent || !intent.date) return;
+    if (!intent?.ownerKey || intent.ownerKey !== currentOwner() || !intent.date) return;
     var after = readCachedRow(intent.date);
     var afterSerialized = JSON.stringify(after || null);
     if (afterSerialized === intent.beforeSerialized) {
@@ -315,7 +297,8 @@
       return;
     }
 
-    if (!state.config) await loadConfig();
+    if (!currentConfig()) await loadConfig();
+    if (intent.ownerKey !== currentOwner()) return;
     if (!isDirectDate(intent.date)) {
       recordDebug("stamp_outside_rollout", { date: intent.date });
       return;
@@ -350,7 +333,7 @@
       if (recovery && typeof recovery.coalesceOperation === "function") {
         operation = recovery.coalesceOperation(operation);
       }
-      await putLatest(operation);
+      await putLatest({ ...operation, ownerKey: intent.ownerKey });
       recordDebug("stamp_queued", {
         date: intent.date,
         operationId: operation.operationId,
@@ -378,10 +361,12 @@
       if (!palette || !palette.contains(button)) return;
 
       var date = activeDateFromDom();
-      if (!date) return;
+      var ownerKey = currentOwner();
+      if (!date || !ownerKey) return;
       var before = readCachedRow(date);
       state.pendingStampClick = {
         button: button,
+        ownerKey: ownerKey,
         date: date,
         beforeSerialized: JSON.stringify(before || null),
         startedAt: Date.now()
@@ -406,26 +391,34 @@
   }
 
   async function loadConfig() {
-    if (state.configLoading) return state.config;
+    var viewer = window.ShiftLiveSession?.current();
+    var ownerKey = viewer?.key;
     var accessToken = getAccessToken();
-    if (!accessToken) return null;
-    state.configLoading = true;
+    if (!ownerKey || !accessToken) return null;
+    if (state.configLoading?.ownerKey === ownerKey && state.configLoading.accessToken === accessToken) return currentConfig();
+    var request = { ownerKey: ownerKey, accessToken: accessToken };
+    state.configLoading = request;
     try {
       var response = await fetch(CONFIG_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accessToken: accessToken })
+        body: JSON.stringify({ accessToken: accessToken, expectedStaffId: viewer.staffId })
       });
-      if (!response.ok) throw new Error("Shift direct config HTTP " + response.status);
-      var payload = await response.json();
+      var payload = await response.json().catch(() => ({}));
+      if (ownerKey !== currentOwner() || accessToken !== getAccessToken()) return null;
+      if (payload?.error === "line_staff_binding_changed" || response.status === 401) {
+        window.ShiftLiveSession?.rejectViewer(viewer);
+        return null;
+      }
+      if (!response.ok || payload?.boundStaffId !== viewer.staffId) {
+        state.config = null;
+        throw new Error("Shift direct config could not confirm Staff: " + response.status);
+      }
       state.config = payload && payload.config
         ? payload.config
         : { enabled: false, writeMode: "direct_only" };
-      localStorage.setItem("shift_v2_direct_config", JSON.stringify({
-        value: state.config,
-        cachedAt: Date.now()
-      }));
-      await clearOutsideRollout();
+      state.configOwner = ownerKey;
+      state.configToken = accessToken;
       recordDebug("config_loaded", {
         enabled: state.config.enabled === true,
         allowedFrom: state.config.allowedFrom || null,
@@ -433,7 +426,8 @@
         writeMode: state.config.writeMode || "direct_only"
       });
       scheduleDrain(0);
-      return state.config;
+      window.ShiftV2DirectRecovery?.recoverNow();
+      return currentConfig();
     } catch (error) {
       console.warn("Shift v2 direct config unavailable; queued writes stay local until retry", error);
       recordDebug("config_error", {
@@ -441,21 +435,8 @@
       });
       return state.config;
     } finally {
-      state.configLoading = false;
+      if (state.configLoading === request) state.configLoading = null;
     }
-  }
-
-  function restoreCachedConfig() {
-    try {
-      var cached = JSON.parse(localStorage.getItem("shift_v2_direct_config") || "null");
-      if (
-        cached
-        && cached.value
-        && Date.now() - Number(cached.cachedAt || 0) < 6 * 60 * 60 * 1000
-      ) {
-        state.config = cached.value;
-      }
-    } catch (_) {}
   }
 
   function scheduleDrain(delay) {
@@ -467,40 +448,37 @@
 
   async function drainDirectQueue() {
     if (state.directRunning || !navigator.onLine) return;
-    if (!state.config) {
+    var viewer = window.ShiftLiveSession?.current();
+    var ownerKey = viewer?.key;
+    if (!ownerKey) return;
+    if (!currentConfig()) {
       await loadConfig();
-      if (!state.config) return;
     }
-    if (state.config.enabled !== true) return;
+    if (ownerKey !== currentOwner() || currentConfig()?.enabled !== true || state.directRunning) return;
 
     var accessToken = getAccessToken();
     if (!accessToken) return;
     state.directRunning = true;
     try {
       while (navigator.onLine) {
-        var batch = await takeBatch(MAX_BATCH);
+        var batch = await takeBatch(MAX_BATCH, ownerKey);
         if (!batch.length) break;
-
-        var outsideIds = batch
-          .filter(function (op) { return !isDirectDate(op.date); })
-          .map(function (op) { return op.operationId; });
-        if (outsideIds.length) {
-          await removeOperations(outsideIds);
-          batch = batch.filter(function (op) { return isDirectDate(op.date); });
-          if (!batch.length) continue;
-        }
+        if (ownerKey !== currentOwner() || accessToken !== getAccessToken()) break;
 
         var response;
         try {
           response = await fetch(OPERATIONS_URL, {
             method: "POST",
+            redirect: "error",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               accessToken: accessToken,
+              expectedStaffId: viewer.staffId,
               operations: batch.map(function (op) {
                 var copy = Object.assign({}, op);
                 delete copy.shiftKey;
                 delete copy.retryCount;
+                delete copy.ownerKey;
                 return copy;
               })
             })
@@ -525,6 +503,10 @@
             error: payload && payload.error ? payload.error : null
           });
           console.warn("Shift v2 direct save rejected", response.status, payload);
+          if (payload?.error === "line_staff_binding_changed" || response.status === 401) {
+            window.ShiftLiveSession?.rejectViewer(viewer);
+            break;
+          }
           if (response.status >= 500 || response.status === 429) {
             setTimeout(function () { scheduleDrain(0); }, RETRY_DELAY_MS);
           }
@@ -532,8 +514,13 @@
         }
 
         var result = payload && payload.result ? payload.result : {};
+        if (result.staffId !== viewer.staffId) {
+          window.ShiftLiveSession?.rejectViewer(viewer);
+          break;
+        }
+        var sentIds = new Set(batch.map(op => op.operationId));
         var acknowledged = Array.isArray(result.acknowledgedOperationIds)
-          ? result.acknowledgedOperationIds
+          ? result.acknowledgedOperationIds.filter(id => sentIds.has(id))
           : [];
         if (!acknowledged.length) {
           await markRetry(batch.map(function (op) { return op.operationId; }));
@@ -543,15 +530,9 @@
 
         await removeOperations(acknowledged);
 
-        try {
-          var versions = JSON.parse(localStorage.getItem("shift_v2_versions") || "{}");
-          (result.results || []).forEach(function (row) {
-            if (row && row.shift && row.shift.date && Number.isInteger(row.shift.version)) {
-              versions[row.shift.date] = row.shift.version;
-            }
-          });
-          localStorage.setItem("shift_v2_versions", JSON.stringify(versions));
-        } catch (_) {}
+        for (var row of result.results || []) {
+          if (row?.shift?.date) window.ShiftLiveSession?.rememberVersion(ownerKey, row.shift.date, row.shift.version);
+        }
 
         recordDebug("direct_ack", {
           sent: batch.length,
@@ -560,6 +541,7 @@
       }
     } finally {
       state.directRunning = false;
+      if (currentOwner() && currentOwner() !== ownerKey) scheduleDrain(0);
     }
   }
 
@@ -578,7 +560,6 @@
     }, 250);
   }
 
-  restoreCachedConfig();
   installStampCapture();
   waitForLiff();
 
@@ -597,6 +578,7 @@
   window.ShiftV2DirectSync = {
     version: ADAPTER_VERSION,
     reloadConfig: loadConfig,
+    currentConfig: currentConfig,
     drain: drainDirectQueue,
     isDirectDate: isDirectDate,
     debug: function () {
