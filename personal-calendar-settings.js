@@ -3,7 +3,8 @@
  * No credentials are saved in localStorage. */
 (function () {
   'use strict';
-  const endpoint = 'https://os.senryoyakusha.com/api/shifts/line/calendar/bound-v1';
+  const osOrigin = 'https://os.senryoyakusha.com';
+  const endpoint = osOrigin + '/api/shifts/line/calendar/bound-v1';
   let busy = false;
 
   function element(id) {
@@ -192,7 +193,7 @@
       connectionMessage('Googleの接続画面を開いています…');
       const data = await post('connect', {});
       const url = new URL(data.authorizeUrl);
-      if (url.origin !== base || url.pathname !== '/api/shifts/line/calendar/authorize') {
+      if (url.origin !== osOrigin || url.username || url.password || url.pathname !== '/api/shifts/line/calendar/authorize') {
         throw new Error('Googleの接続先を確認できませんでした。');
       }
       if (typeof liff.openWindow === 'function') {

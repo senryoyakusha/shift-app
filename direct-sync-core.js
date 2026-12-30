@@ -2,7 +2,7 @@
   "use strict";
 
   var CONFIG_URL = "https://os.senryoyakusha.com/api/shifts/line/config";
-  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations";
+  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations/bound-v1";
   // The legacy IndexedDB queue has no owner field. Leave it intact and use the
   // authenticated journal for recovery instead of assigning old rows to a viewer.
   var DB_NAME = "senryoyakusha-shift-v2-verified";
@@ -469,6 +469,7 @@
         try {
           response = await fetch(OPERATIONS_URL, {
             method: "POST",
+            redirect: "error",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               accessToken: accessToken,

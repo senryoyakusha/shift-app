@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations";
+  var OPERATIONS_URL = "https://os.senryoyakusha.com/api/shifts/line/operations/bound-v1";
   var JOURNAL_KEY = "shift_v2_direct_journal_v1";
   var RECOVERY_VERSION = "2026-12-30.1";
   var RECOVERY_DELAY_MS = 5000;
@@ -263,6 +263,7 @@
   async function sendJournalBatch(viewer, accessToken, operations) {
     var response = await fetch(OPERATIONS_URL, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         accessToken: accessToken,
